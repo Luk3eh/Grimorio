@@ -150,6 +150,32 @@ function campaignView(){return '<div class="page-head"><div><div class="eyebrow"
 function customRaces(r){
  return r?.catalog==='custom'&&Array.isArray(r.races)?r.races.filter(x=>typeof x?.name==='string'&&Array.isArray(x.abilities)):[];
 }
+function raceBonusPicker(box,value,campaign){
+ const sheets=state.sheets.filter(c=>campaignName(c)===campaign);
+ const options=bonusOptions({skills:sheets.flatMap(c=>c.skills||[]),attributes:sheets.flatMap(c=>c.attributes||[])});
+ box.innerHTML='<strong>Bônus</strong><div class="race-values"></div><button class="small-btn" type="button">+ Adicionar bônus</button>';
+ const list=box.querySelector('.race-values');
+ function add(entry={}){
+  if(list.children.length>=40)return showToast('Limite de 40 bônus.');
+  const row=document.createElement('div');
+  row.className='bonus-row';
+  const chosen=entry.name||'',amount=entry.amount||1;
+  const values=Array.from({length:100},(_,i)=>i+1);
+  const amounts=[...new Set([...values,...values.map(x=>-x),amount])];
+  row.innerHTML='<select aria-label="Bônus" required><option value="">Escolha o bônus</option>'+options.groups.map(([label,items])=>'<optgroup label="'+esc(label)+'">'+[...items].map(v=>'<option value="'+esc(v)+'" '+(chosen===v?'selected':'')+'>'+esc(v.replace(/^Perícia |^Atributo /,''))+'</option>').join('')+'</optgroup>').join('')+(chosen&&!options.all.includes(chosen)?'<option selected value="'+esc(chosen)+'">'+esc(chosen)+'</option>':'')+'</select><select aria-label="Valor do bônus">'+amounts.map(n=>'<option value="'+n+'" '+(amount===n?'selected':'')+'>'+plus(n)+'</option>').join('')+'</select><button type="button" class="small-btn" aria-label="Remover bônus">×</button>';
+  row.querySelector('button').onclick=()=>row.remove();
+  list.append(row);
+ }
+ box.querySelector('button').onclick=()=>add();
+ parseEquipmentSkillBonuses(value).forEach(add);
+}
+function readRacePicker(box){
+ const entries=[...box.querySelectorAll('.bonus-row')].map(row=>{
+  const [target,value]=row.querySelectorAll('select');
+  return {name:target.value,amount:Number(value.value)};
+ });
+ return formatEquipmentSkillBonuses(entries);
+}
 function raceEditor(r){
  const box=$('#raceEditor'),list=$('#raceList'),mode=$('#f-catalog');
  if(!box)return;
@@ -158,16 +184,25 @@ function raceEditor(r){
  function addRace(x={}){
   const row=document.createElement('section');
   row.className='catalog-box';
-  row.innerHTML='<label class="field">Nome da raça<input required maxlength="70" placeholder="Ex. Silvestres" value="'+esc(x.name||'')+'"></label><label class="field">Descrição e características<textarea maxlength="2500">'+esc(x.description||'')+'</textarea></label><label class="field">Bônus automáticos · um por linha<textarea placeholder="AGI: +2&#10;Vida: +5&#10;Furtividade: +1">'+esc(x.bonuses||'')+'</textarea></label><div class="stack"></div><div class="action-row"><button type="button" class="small-btn">+ Habilidade</button><button type="button" class="danger">Remover raça</button></div>';
+  row.innerHTML='<label class="field">Nome da raça<input required maxlength="70" placeholder="Ex. Silvestres" value="'+esc(x.name||'')+'"></label><label class="field">Descrição e características<textarea maxlength="2500">'+esc(x.description||'')+'</textarea></label><div class="racial-effects"></div><div class="stack"></div><div class="action-row"><button type="button" class="small-btn">+ Habilidade</button><button type="button" class="danger">Remover raça</button></div>';
   list.append(row);
+  raceBonusPicker(row.querySelector('.racial-effects'),x.bonuses,r.name);
   function addAbility(a={}){
    const node=document.createElement('div');
    node.className='field';
-   node.innerHTML='<label>Habilidade</label><input required maxlength="90" placeholder="Nome da habilidade" value="'+esc(a.name||'')+'"><select aria-label="Tipo de habilidade"><option>Ativa</option><option '+(a.passive?'selected':'')+'>Passiva</option></select><textarea maxlength="2500" placeholder="Descreva o efeito">'+esc(a.description||'')+'</textarea><button type="button" class="small-btn">Remover habilidade</button>';
+   node.innerHTML='<label>Habilidade</label><input required maxlength="90" placeholder="Nome da habilidade" value="'+esc(a.name||'')+'"><select aria-label="Tipo de habilidade"><option>Ativa</option><option '+(a.passive?'selected':'')+'>Passiva</option></select><textarea maxlength="2500" placeholder="Descreva o efeito">'+esc(a.description||'')+'</textarea><label class="damage-field">Dano<input maxlength="60" placeholder="Ex. 2d6+3" value="'+esc(a.dice||'')+'"></label><fieldset class="passive-effects" style="min-width:0;border:0;padding:0"></fieldset><button type="button" class="small-btn">Remover habilidade</button>';
    node.querySelector('button').onclick=()=>node.remove();
+   const type=node.querySelector('select'),effects=node.querySelector('.passive-effects'),damage=node.querySelector('.damage-field');
+   raceBonusPicker(effects,a.bonuses,r.name);
+   const switchType=()=>{
+    const passive=type.selectedIndex===1;
+    effects.disabled=!passive;effects.style.display=passive?'block':'none';
+    damage.style.display=passive?'none':'block';
+   };
+   type.onchange=switchType;switchType();
    row.querySelector('.stack').append(node);
   }
-  row.querySelector('.small-btn').onclick=()=>addAbility();
+  row.querySelector('.action-row .small-btn').onclick=()=>addAbility();
   row.querySelector('.danger').onclick=()=>row.remove();
   (x.abilities||[]).forEach(addAbility);
  }
@@ -180,13 +215,16 @@ function readRaces(){
   const name=row.querySelector('input').value.trim(),key=bonusKey(name);
   if(!name||seen.has(key))throw Error('Use um nome diferente para cada raça.');
   seen.add(key);
-  const [description,bonuses]=row.querySelectorAll('textarea');
+  const description=row.querySelector('textarea');
   const abilities=[...row.querySelector('.stack').children].map(node=>{
    const name=node.querySelector('input').value.trim();
    if(!name)throw Error('Informe o nome da habilidade.');
-   return {name,passive:node.querySelector('select').selectedIndex===1,description:node.querySelector('textarea').value.trim()};
+   const passive=node.querySelector('select').selectedIndex===1;
+   const dice=passive?'':node.querySelector('.damage-field input').value.trim();
+   if(dice)parseRoll(dice);
+   return {name,passive,description:node.querySelector('textarea').value.trim(),...(dice?{dice}:{}),...(passive?{bonuses:readRacePicker(node.querySelector('.passive-effects'))}:{})};
   });
-  return {name,description:description.value.trim(),bonuses:formatEquipmentSkillBonuses(parseEquipmentSkillBonuses(bonuses.value,true)),abilities};
+  return {name,description:description.value.trim(),bonuses:readRacePicker(row.querySelector('.racial-effects')),abilities};
  });
 }
 function selectedRace(n,name){
@@ -199,9 +237,9 @@ function assignRace(c){
  c.abilities=c.abilities.filter(a=>a.catalogSource!=='campaign-race');
  c.customRaceKey=key;
  if(!race)return;
- const add=(name,description,passive,skillBonuses='')=>c.abilities.push({name:String(name),description:String(description||''),passive:!!passive,passiveActive:true,skillBonuses:String(skillBonuses||''),catalogSource:'campaign-race',icon:'✦',cost:0,resource:'',dice:''});
+ const add=(name,description,passive,skillBonuses='',damage='')=>c.abilities.push({name:String(name),description:String(description||''),passive:!!passive,passiveActive:true,skillBonuses:String(skillBonuses||''),catalogSource:'campaign-race',icon:'✦',cost:0,resource:'',dice:String(damage||'')});
  if(race.description||race.bonuses)add('Traços · '+race.name,race.description,true,race.bonuses);
- for(const a of race.abilities)if(a?.name)add(a.name,a.description,a.passive);
+ for(const a of race.abilities)if(a?.name)add(a.name,a.description,a.passive,a.passive?a.bonuses:'',a.passive?'':a.dice);
 }
 function editCampaign(i){const isNew=i==='new',r=isNew?{name:'',untrained:'1d12',trained:'1d12'}:state.campaigns[Number(i)];openModal(isNew?'Nova campanha':'Editar campanha',form(field('Nome da campanha','name',r.name,'text','required maxlength="100"')+field('Dado não treinado','untrained',r.untrained,'text','required placeholder="1d12"')+field('Dado treinado','trained',r.trained,'text','required placeholder="1d20"')+'<div class="field full"><label for="f-catalog">Catálogo de raças e classes</label><select name="catalog" id="f-catalog"><option value="auto" '+(!r.catalog?'selected':'')+'>Automático pelo nome da campanha (Varel)</option><option value="manual" '+(r.catalog==='manual'?'selected':'')+'>Livre / manual</option><option value="varel" '+(r.catalog==='varel'?'selected':'')+'>Varel · 21 raças e 20 classes</option>'+(isNew||r.customEnabled?'<option value="custom" '+(r.catalog==='custom'?'selected':'')+'>Personalizado · criar minhas raças</option>':'')+'</select></div>'+(isNew||r.customEnabled?'<fieldset id="raceEditor" class="field full" style="min-width:0;border:0;padding:0;gap:12px"><legend>Raças da campanha</legend><p class="muted">Os bônus entram como passiva na ficha. Alterações valem ao criar ou salvar a ficha.</p><div id="raceList" class="stack"></div><button type="button" class="btn" id="addRace">+ Criar raça</button></fieldset>':'')+'<p class="muted field full">Os atributos vinculados à perícia são somados automaticamente ao dado. Ex.: 1d12 + FOR 3 = 1d12+3.</p>'));raceEditor(r);if(isNew){let touched=false;const input=$('#f-trained');input.addEventListener('input',()=>touched=true);const setDefault=()=>{if(!touched){const v=$('#f-catalog').value;input.value=(v==='varel'||v==='auto'&&/varel/i.test($('#f-name').value))?'1d20':'1d12'}};$('#f-catalog').addEventListener('change',setDefault);$('#f-name').addEventListener('input',setDefault)}bindForm(f=>{const name=String(f.get('name')).trim(),untrained=String(f.get('untrained')).replace(/\s/g,'').toLowerCase(),trained=String(f.get('trained')).replace(/\s/g,'').toLowerCase();if(!name)throw Error('Informe o nome da campanha.');if(state.campaigns.some(x=>x!==r&&x.name.toLowerCase()===name.toLowerCase()))throw Error('Já existe uma campanha com esse nome.');for(const x of [untrained,trained]){if(!/^\d{0,3}d\d{1,4}$/.test(x))throw Error('Informe apenas o dado, como 1d12 ou 1d20.');parseRoll(x)}const catalog=String(f.get('catalog'));const extras=catalog==='custom'?{customEnabled:true,races:readRaces()}:{};if(isNew)state.campaigns.push({name,untrained,trained,catalog,...(catalog!=='varel'&&!/varel/i.test(name)?{customEnabled:true}:{}),...extras});else{const old=r.name;state.sheets.forEach(c=>{if(c.campaign===old)c.campaign=name});if(campaignFilter===old)campaignFilter=name;Object.assign(r,{name,untrained,trained,catalog,...extras})}save();closeModal();render();showToast('Campanha salva!')})}
 function inventoryView(c,standalone){return (standalone?'<div class="page-head"><h1>Inventário · '+esc(c.name)+'</h1></div>':'')+'<section class="panel full-panel"><div class="panel-head"><h2>▢ Inventário</h2><div class="action-row gift-actions">'+btn('↓ Importar presente','gift-import','btn')+btn('+ Adicionar item','item:new','btn primary')+'</div>'+'</div><div id="inventoryList" class="wide-grid internal-scroll inventory-scroll" tabindex="0" aria-label="Lista de itens">'+(c.items.map(item).join('')||'<div class="empty">Seu inventário está vazio.</div>')+'</div></section>'}
@@ -291,7 +329,7 @@ function abilityEntries(c){return c.abilities.map((a,i)=>({a,i})).filter(({a})=>
 function abilityPanel(c,wide){return '<section class="panel '+(wide?'full-panel':'')+'"><div class="panel-head"><h2>✦ Habilidades</h2><div class="action-row gift-actions">'+btn('↓ Importar presente','gift-import',wide?'btn':'small-btn')+btn(wide?'+ Nova habilidade':'+','ability:new',wide?'btn primary':'small-btn')+'</div>'+'</div><div class="search-wrap"><span>⌕</span><input id="abilitySearch" aria-label="Buscar habilidade" placeholder="Buscar habilidade..." value="'+esc(abilityQuery)+'"></div><div id="abilityList" class="internal-scroll '+(wide?'ability-wide':'ability-compact')+'">'+abilityEntries(c)+'</div></section>'}
 function parseEquipmentSkillBonuses(value,strict=false){const lines=String(value??'').split(/[\n\r;·]+/).map(s=>s.trim()).filter(Boolean);if(strict&&lines.length>40)throw Error('Use até 40 bônus por item.');const out=[];for(const line of lines.slice(0,40)){const a=line.replace(/,\s*$/,'').match(/^(.+?)\s*:\s*([+-]\s*\d+)$/),b=line.replace(/,\s*$/,'').match(/^([+-]\s*\d+)\s+(?:em\s+)?(.+)$/i);const name=(a?.[1]||b?.[2]||'').trim(),amount=Number((a?.[2]||b?.[1]||'').replace(/\s/g,''));if(!name||name.length>80||!Number.isSafeInteger(amount)||Math.abs(amount)>9999){if(strict)throw Error('Bônus inválido: use Luta: +2, um por linha.');continue}if(amount)out.push({name,amount});}return out}
 function formatEquipmentSkillBonuses(entries){return entries.map(x=>x.name+': '+plus(x.amount)).join('\n')}
-function equipmentSkillEntries(item){if(typeof item.skillBonuses==='string'&&item.skillBonuses.trim())return parseEquipmentSkillBonuses(item.skillBonuses);const seen=new Set();return [item.bonus,item.description].flatMap(value=>parseEquipmentSkillBonuses(value)).filter(x=>{const key=cleanSearch(x.name)+'|'+x.amount;if(seen.has(key))return false;seen.add(key);return true})}
+function equipmentSkillEntries(item){if(item.catalogSource==='campaign-race')return parseEquipmentSkillBonuses(item.skillBonuses);if(typeof item.skillBonuses==='string'&&item.skillBonuses.trim())return parseEquipmentSkillBonuses(item.skillBonuses);const seen=new Set();return [item.bonus,item.description].flatMap(value=>parseEquipmentSkillBonuses(value)).filter(x=>{const key=cleanSearch(x.name)+'|'+x.amount;if(seen.has(key))return false;seen.add(key);return true})}
 function equipmentSkillBonus(c,skill){return equipmentBonus(c,'pericia',skill.name)}
 function bonusKey(name){return cleanSearch(name).trim().replace(/\s+/g,' ')}
 function attributeKey(name){const k=bonusKey(name);return ({forca:'for',agilidade:'agi',resistencia:'res',intelecto:'int',inteligencia:'int',percepcao:'per',carisma:'car',espirito:'esp'})[k]||k}
@@ -344,7 +382,7 @@ function setupCatalogForm(c,isNew){
     $('#varelRaces').innerHTML=rows.map(a=>'<option value="'+esc(a.name)+'"></option>').join('');
     if(rows.length){
       panel.hidden=false;panel.style.display='';
-      panel.innerHTML='<div class="catalog-box"><strong>Raças da campanha</strong><div class="action-row" style="flex-wrap:wrap">'+rows.map((a,i)=>'<button type="button" class="small-btn '+(a===x?'primary':'')+'" data-race="'+i+'">'+esc(a.name)+'</button>').join('')+'</div>'+(x?'<p style="white-space:pre-line">'+esc([x.description,x.bonuses,...x.abilities.filter(a=>a?.name).map(a=>(a.passive?'Passiva':'Ativa')+' · '+a.name+' — '+(a.description||''))].filter(Boolean).join('\n'))+'</p>':'')+'</div>';
+      panel.innerHTML='<div class="catalog-box"><strong>Raças da campanha</strong><div class="action-row" style="flex-wrap:wrap">'+rows.map((a,i)=>'<button type="button" class="small-btn '+(a===x?'primary':'')+'" data-race="'+i+'">'+esc(a.name)+'</button>').join('')+'</div>'+(x?'<p style="white-space:pre-line">'+esc([x.description,x.bonuses,...x.abilities.filter(a=>a?.name).map(a=>(a.passive?'Passiva':'Ativa')+' · '+[a.name,a.description,a.passive?a.bonuses:a.dice].filter(Boolean).join(' — '))].filter(Boolean).join('\n'))+'</p>':'')+'</div>';
       panel.querySelectorAll('[data-race]').forEach(b=>b.onclick=()=>{race.value=rows[Number(b.dataset.race)].name;refresh()});
     }else panel.innerHTML='';
     return;
